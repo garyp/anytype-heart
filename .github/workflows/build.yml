@@ -260,6 +260,10 @@ jobs:
       - name: Setup gomobile
         run: make setup-gomobile
 
+      # Fork: so heart runs on x86_64 emulators. See scripts/android-libc/apply.sh.
+      - name: Patch modernc libc for Android x86_64
+        run: scripts/android-libc/apply.sh
+
       - name: Build
         run: make build-android-lib
 
