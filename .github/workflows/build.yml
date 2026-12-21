@@ -28,6 +28,13 @@ on:
         description: 'Publish the iOS and Android libraries to Maven'
         type: boolean
         default: true
+      platform:
+        description: 'Build every platform, or only the Android library (no GitHub release)'
+        type: choice
+        options:
+          - all
+          - android
+        default: 'all'
 
 permissions:
   actions: 'write'
@@ -36,6 +43,7 @@ permissions:
 
 jobs:
   protos:
+    if: inputs.platform != 'android'
     runs-on: ${{ github.event_name == 'push' && 'macos-15' || inputs.run-on-runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
@@ -67,6 +75,7 @@ jobs:
 
   server:
     name: server ${{ matrix.name }}
+    if: inputs.platform != 'android'
     runs-on: ${{ matrix.runner == 'macos' && (github.event_name == 'push' && 'macos-15' || inputs.run-on-runner || 'macos-15') || matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -182,6 +191,7 @@ jobs:
           retention-days: 7
 
   ios:
+    if: inputs.platform != 'android'
     runs-on: ${{ github.event_name == 'push' && 'macos-15' || inputs.run-on-runner || 'macos-15' }}
     timeout-minutes: 90
     steps:
@@ -250,6 +260,10 @@ jobs:
       - name: Setup gomobile
         run: make setup-gomobile
 
+      # Fork: so heart runs on x86_64 emulators. See scripts/android-libc/apply.sh.
+      - name: Patch modernc libc for Android x86_64
+        run: scripts/android-libc/apply.sh
+
       - name: Build
         run: make build-android-lib
 
@@ -262,8 +276,12 @@ jobs:
 
   release:
     needs: [protos, server, ios, android]
+    # An Android-only run skips the other build jobs, and publishes only the Android library.
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      ALL: ${{ inputs.platform != 'android' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -284,12 +302,15 @@ jobs:
           path: artifacts
 
       - name: Pack the release archives
+        if: env.ALL == 'true'
         run: bash .github/scripts/pack-release.sh "$VERSION" artifacts .release
 
       - name: Inspect the server archives
+        if: env.ALL == 'true'
         run: bash .github/scripts/check-server-archives.sh verify "$VERSION" .release artifacts
 
       - name: Validate release artifacts
+        if: env.ALL == 'true'
         run: |
           expected=(
             ".release/android_lib_${VERSION}.tar.gz"
@@ -313,7 +334,7 @@ jobs:
           ls -lh .release/
 
       - name: Upload the release archives of a manual run
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && env.ALL == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: release-archives
@@ -324,11 +345,16 @@ jobs:
 
       - name: Stage the Maven artifacts
         run: |
-          cp ".release/ios_framework_${VERSION}.tar.gz" ios_framework.tar.gz
-          cp artifacts/android/lib.aar lib.aar
+          if [[ "$ALL" == true ]]; then
+            cp ".release/ios_framework_${VERSION}.tar.gz" ios_framework.tar.gz
+            cp artifacts/android/lib.aar lib.aar
+          else
+            # With a single artifact, download-artifact puts its files straight into artifacts/.
+            cp artifacts/lib.aar lib.aar
+          fi
 
       - name: Publish the iOS lib to Maven
-        if: github.event_name == 'push' || inputs.publish-maven
+        if: (github.event_name == 'push' || inputs.publish-maven) && env.ALL == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_USER: ${{ github.actor }}
@@ -348,11 +374,13 @@ jobs:
       - name: Check the Maven publications without publishing
         if: github.event_name != 'push' && !inputs.publish-maven
         run: |
-          MAVEN_ARTIFACT_ID=anytype-heart-ios MAVEN_ARTIFACT_NAME=ios_framework.tar.gz gradle publishToMavenLocal
+          if [[ "$ALL" == true ]]; then
+            MAVEN_ARTIFACT_ID=anytype-heart-ios MAVEN_ARTIFACT_NAME=ios_framework.tar.gz gradle publishToMavenLocal
+          fi
           MAVEN_ARTIFACT_ID=anytype-heart-android MAVEN_ARTIFACT_NAME=lib.aar gradle publishToMavenLocal
 
       - name: Release
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && env.ALL == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: softprops/action-gh-release@v3
@@ -363,7 +391,7 @@ jobs:
           files: '.release/*'
 
       - name: Trigger integration tests in anytype-suite
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.repository_owner == 'anyproto'
         run: |
           curl -X POST \
             -H "Authorization: token ${{ secrets.ANYTYPE_SUITE_TRIGGER_TOKEN }}" \
@@ -372,7 +400,7 @@ jobs:
             -d "{\"event_type\": \"test-release\", \"client_payload\": {\"version\": \"${{ env.VERSION }}\"}}"
 
       - name: Trigger release in anytype-cli
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.repository_owner == 'anyproto'
         run: |
           curl -X POST \
             -H "Authorization: token ${{ secrets.ANYTYPE_CLI_TRIGGER_TOKEN }}" \

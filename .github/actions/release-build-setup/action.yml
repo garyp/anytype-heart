@@ -51,7 +51,9 @@ runs:
         echo MAVEN_ARTIFACT_VERSION=${VERSION} >> $GITHUB_ENV
         echo GOPRIVATE=github.com/anyproto >> $GITHUB_ENV
         echo $(pwd)/deps >> $GITHUB_PATH
-        git config --global url."https://${ANYTYPE_PAT}@github.com/".insteadOf "https://github.com/"
+        if [ -n "$ANYTYPE_PAT" ]; then
+          git config --global url."https://${ANYTYPE_PAT}@github.com/".insteadOf "https://github.com/"
+        fi
 
     - name: Set Go paths
       if: inputs.go == 'true'
